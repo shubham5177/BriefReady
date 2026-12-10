@@ -1,0 +1,209 @@
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { createClient, type Client, type Row } from "@libsql/client";
+import type { NextResponse } from "next/server";
+import { buildBrief } from "@/lib/brief";
+import { AnalysisResultSchema, type AnalysisResult } from "@/lib/schema";
+
+const SESSION_COOKIE = "briefready_session";
+
+export type HistoryEntry = {
+  id: string;
+  preview: string;
+  summary: string;
+  mode: "gemini" | "demo";
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SavedAnalysis = HistoryEntry & {
+  requestText: string;
+  analysis: AnalysisResult;
+  briefText: string;
+};
+
+export type StorageProvider = "local" | "turso" | "unconfigured";
+
+let client: Client | undefined;
+let schemaReady: Promise<void> | undefined;
+
+export function getSessionId(request: Request): string {
+  const cookie = request.headers.get("cookie")
+    ?.split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${SESSION_COOKIE}=`));
+  const value = cookie?.slice(SESSION_COOKIE.length + 1);
+  return value && /^[a-f0-9]{64}$/.test(value) ? value : randomBytes(32).toString("hex");
+}
+
+export function attachSessionCookie(response: NextResponse, sessionId: string, request: Request): void {
+  const forwardedProtocol = request.headers.get("x-forwarded-proto")?.split(",")[0].trim();
+  response.cookies.set(SESSION_COOKIE, sessionId, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: new URL(request.url).protocol === "https:" || forwardedProtocol === "https",
+    path: "/",
+    maxAge: 60 * 60 * 24 * 365,
+  });
+}
+
+export function storageProvider(): StorageProvider {
+  if (process.env.TURSO_DATABASE_URL) return "turso";
+  return process.env.VERCEL === "1" ? "unconfigured" : "local";
+}
+
+function getClient(): Client {
+  if (client) return client;
+
+  const url = process.env.TURSO_DATABASE_URL?.trim();
+  const authToken = process.env.TURSO_AUTH_TOKEN?.trim();
+  if (Boolean(url) !== Boolean(authToken)) {
+    throw new Error("Set both TURSO_DATABASE_URL and TURSO_AUTH_TOKEN to use Turso.");
+  }
+
+  if (url && authToken) {
+    client = createClient({ url, authToken });
+  } else {
+    if (process.env.VERCEL === "1") {
+      throw new Error("Configure TURSO_DATABASE_URL and TURSO_AUTH_TOKEN in Vercel before using saved briefs.");
+    }
+    mkdirSync(join(process.cwd(), "data"), { recursive: true });
+    client = createClient({ url: "file:./data/briefready.db" });
+  }
+  return client;
+}
+
+async function getDatabase(): Promise<Client> {
+  const database = getClient();
+  if (!schemaReady) {
+    schemaReady = database.batch([
+      `CREATE TABLE IF NOT EXISTS brief_analyses (
+        id TEXT PRIMARY KEY NOT NULL,
+        session_id TEXT NOT NULL,
+        request_text TEXT NOT NULL,
+        summary TEXT NOT NULL,
+        mode TEXT NOT NULL CHECK (mode IN ('gemini', 'demo')),
+        analysis_json TEXT NOT NULL,
+        brief_text TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      )`,
+      "CREATE INDEX IF NOT EXISTS brief_analyses_session_created ON brief_analyses(session_id, created_at DESC)",
+    ], "write").then(() => undefined).catch((error: unknown) => {
+      schemaReady = undefined;
+      throw error;
+    });
+  }
+  await schemaReady;
+  return database;
+}
+
+function value(row: Row, key: string): string {
+  const item = row[key];
+  if (typeof item !== "string") throw new Error(`Invalid stored analysis field: ${key}`);
+  return item;
+}
+
+function mode(row: Row): HistoryEntry["mode"] {
+  const storedMode = value(row, "mode");
+  if (storedMode !== "gemini" && storedMode !== "demo") {
+    throw new Error("Invalid stored analysis mode.");
+  }
+  return storedMode;
+}
+
+export async function saveAnalysis(
+  sessionId: string,
+  requestText: string,
+  analysis: AnalysisResult,
+): Promise<SavedAnalysis> {
+  const database = await getDatabase();
+  const id = randomUUID();
+  const timestamp = new Date().toISOString();
+  const briefText = buildBrief(analysis);
+
+  await database.execute({
+    sql: `INSERT INTO brief_analyses
+      (id, session_id, request_text, summary, mode, analysis_json, brief_text, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    args: [id, sessionId, requestText, analysis.summary, analysis.mode, JSON.stringify(analysis), briefText, timestamp, timestamp],
+  });
+
+  return {
+    id,
+    preview: requestText.slice(0, 180),
+    summary: analysis.summary,
+    mode: analysis.mode,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+    requestText,
+    analysis,
+    briefText,
+  };
+}
+
+export async function listAnalyses(sessionId: string): Promise<HistoryEntry[]> {
+  const database = await getDatabase();
+  const result = await database.execute({
+    sql: `SELECT id, substr(request_text, 1, 180) AS preview, summary, mode, created_at, updated_at
+      FROM brief_analyses WHERE session_id = ? ORDER BY created_at DESC`,
+    args: [sessionId],
+  });
+
+  return result.rows.map((row) => ({
+    id: value(row, "id"),
+    preview: value(row, "preview"),
+    summary: value(row, "summary"),
+    mode: mode(row),
+    createdAt: value(row, "created_at"),
+    updatedAt: value(row, "updated_at"),
+  }));
+}
+
+export async function getAnalysis(sessionId: string, id: string): Promise<SavedAnalysis | null> {
+  const database = await getDatabase();
+  const result = await database.execute({
+    sql: `SELECT id, request_text, summary, mode, analysis_json, brief_text, created_at, updated_at
+      FROM brief_analyses WHERE session_id = ? AND id = ?`,
+    args: [sessionId, id],
+  });
+  const row = result.rows[0];
+  if (!row) return null;
+
+  const requestText = value(row, "request_text");
+  const analysis = AnalysisResultSchema.parse(JSON.parse(value(row, "analysis_json")));
+  return {
+    id: value(row, "id"),
+    preview: requestText.slice(0, 180),
+    summary: value(row, "summary"),
+    mode: mode(row),
+    createdAt: value(row, "created_at"),
+    updatedAt: value(row, "updated_at"),
+    requestText,
+    analysis,
+    briefText: value(row, "brief_text"),
+  };
+}
+
+export async function updateBrief(
+  sessionId: string,
+  id: string,
+  briefText: string,
+): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.execute({
+    sql: "UPDATE brief_analyses SET brief_text = ?, updated_at = ? WHERE session_id = ? AND id = ?",
+    args: [briefText, new Date().toISOString(), sessionId, id],
+  });
+  return result.rowsAffected > 0;
+}
+
+export async function deleteAnalysis(sessionId: string, id: string): Promise<boolean> {
+  const database = await getDatabase();
+  const result = await database.execute({
+    sql: "DELETE FROM brief_analyses WHERE session_id = ? AND id = ?",
+    args: [sessionId, id],
+  });
+  return result.rowsAffected > 0;
+}
