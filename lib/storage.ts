@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { createClient, type Client, type Row } from "@libsql/client";
@@ -25,6 +25,13 @@ export type SavedAnalysis = HistoryEntry & {
 
 export type StorageProvider = "local" | "turso" | "unconfigured";
 
+export type SharedBrief = {
+  summary: string;
+  briefText: string;
+  expiresAt: string;
+};
+
+const SHARE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 let client: Client | undefined;
 let schemaReady: Promise<void> | undefined;
 
@@ -90,6 +97,14 @@ async function getDatabase(): Promise<Client> {
         updated_at TEXT NOT NULL
       )`,
       "CREATE INDEX IF NOT EXISTS brief_analyses_session_created ON brief_analyses(session_id, created_at DESC)",
+      `CREATE TABLE IF NOT EXISTS brief_shares (
+        token_hash TEXT PRIMARY KEY NOT NULL,
+        analysis_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      )`,
+      "CREATE INDEX IF NOT EXISTS brief_shares_analysis ON brief_shares(session_id, analysis_id)",
     ], "write").then(() => undefined).catch((error: unknown) => {
       schemaReady = undefined;
       throw error;
@@ -201,9 +216,82 @@ export async function updateBrief(
 
 export async function deleteAnalysis(sessionId: string, id: string): Promise<boolean> {
   const database = await getDatabase();
-  const result = await database.execute({
-    sql: "DELETE FROM brief_analyses WHERE session_id = ? AND id = ?",
-    args: [sessionId, id],
+  const results = await database.batch([
+    {
+      sql: "DELETE FROM brief_shares WHERE session_id = ? AND analysis_id = ?",
+      args: [sessionId, id],
+    },
+    {
+      sql: "DELETE FROM brief_analyses WHERE session_id = ? AND id = ?",
+      args: [sessionId, id],
+    },
+  ], "write");
+  return results[1].rowsAffected > 0;
+}
+
+function hashShareToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export async function createShare(
+  sessionId: string,
+  analysisId: string,
+): Promise<{ token: string; expiresAt: string } | null> {
+  const database = await getDatabase();
+  const owned = await database.execute({
+    sql: "SELECT id FROM brief_analyses WHERE session_id = ? AND id = ?",
+    args: [sessionId, analysisId],
   });
-  return result.rowsAffected > 0;
+  if (!owned.rows.length) return null;
+
+  const token = randomBytes(32).toString("hex");
+  const timestamp = new Date();
+  const expiresAt = new Date(timestamp.getTime() + SHARE_TTL_MS).toISOString();
+  await database.batch([
+    {
+      sql: "DELETE FROM brief_shares WHERE session_id = ? AND analysis_id = ?",
+      args: [sessionId, analysisId],
+    },
+    {
+      sql: `INSERT INTO brief_shares (token_hash, analysis_id, session_id, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?)`,
+      args: [hashShareToken(token), analysisId, sessionId, expiresAt, timestamp.toISOString()],
+    },
+  ], "write");
+  return { token, expiresAt };
+}
+
+export async function revokeShare(sessionId: string, analysisId: string): Promise<boolean> {
+  const database = await getDatabase();
+  const owned = await database.execute({
+    sql: "SELECT id FROM brief_analyses WHERE session_id = ? AND id = ?",
+    args: [sessionId, analysisId],
+  });
+  if (!owned.rows.length) return false;
+  await database.execute({
+    sql: "DELETE FROM brief_shares WHERE session_id = ? AND analysis_id = ?",
+    args: [sessionId, analysisId],
+  });
+  return true;
+}
+
+export async function getSharedBrief(token: string): Promise<SharedBrief | null> {
+  if (!/^[a-f0-9]{64}$/.test(token)) return null;
+  const database = await getDatabase();
+  const result = await database.execute({
+    sql: `SELECT a.summary, a.brief_text, s.expires_at
+      FROM brief_shares s
+      JOIN brief_analyses a ON a.id = s.analysis_id AND a.session_id = s.session_id
+      WHERE s.token_hash = ?`,
+    args: [hashShareToken(token)],
+  });
+  const row = result.rows[0];
+  if (!row) return null;
+  const expiresAt = value(row, "expires_at");
+  if (Date.parse(expiresAt) <= Date.now()) return null;
+  return {
+    summary: value(row, "summary"),
+    briefText: value(row, "brief_text"),
+    expiresAt,
+  };
 }

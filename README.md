@@ -19,6 +19,9 @@ Get a key at https://aistudio.google.com/apikey. Model can be changed with `GEMI
 BriefReady saves the original request, verified analysis and editable brief. Each browser gets a private session cookie;
 its history is not shown to other browser sessions. Saved entries can be reopened, edited, and deleted from the app.
 Clearing browser cookies also clears access to that browser session's saved history.
+Use **Export PDF** to open the browser print dialog and choose **Save as PDF**. You can also create a view-only,
+unlisted share link for a saved brief; links expire after 30 days, can be revoked, and show the saved brief (not the
+original client request). Anyone with an active link can view its content, so only share it with intended recipients.
 
 By default, local development uses SQLite at `data/briefready.db` (ignored by Git). To use a hosted Turso database:
 
@@ -70,5 +73,5 @@ lib/brief.ts            brief + checklist generator
 tests/validate.test.ts  tests (npm test)
 ```
 
-## Round 3 ideas
-More sample-request tests, PDF/DOCX export, rate limiting on the API route, multi-language prompts, saved history.
+## Future ideas
+DOCX export, API rate limiting, and multilingual prompts.

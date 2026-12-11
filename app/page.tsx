@@ -98,6 +98,10 @@ export default function Home() {
   const [storage, setStorage] = useState<"local" | "turso" | "unconfigured">("local");
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [briefSaveState, setBriefSaveState] = useState<"saved" | "unsaved" | "saving" | "error">("saved");
+  const [shareUrl, setShareUrl] = useState("");
+  const [shareExpiresAt, setShareExpiresAt] = useState("");
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareError, setShareError] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -142,6 +146,9 @@ export default function Home() {
       setBrief(buildBrief(data));
       setCurrentId(data.id);
       setBriefSaveState("saved");
+      setShareUrl("");
+      setShareExpiresAt("");
+      setShareError("");
       setActive(null);
       setTab("confirmed");
       setHistory((previous) => [{
@@ -173,6 +180,9 @@ export default function Home() {
       setBrief(record.briefText);
       setCurrentId(record.id);
       setBriefSaveState("saved");
+      setShareUrl("");
+      setShareExpiresAt("");
+      setShareError("");
       setActive(null);
       setTab("confirmed");
       window.setTimeout(() => document.getElementById("results")?.scrollIntoView({ behavior: "smooth" }), 0);
@@ -204,6 +214,56 @@ export default function Home() {
     }
   }
 
+  async function createShareLink() {
+    if (!currentId || briefSaveState !== "saved") return;
+    setShareBusy(true);
+    setShareError("");
+    try {
+      const response = await fetch("/api/history/share", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ analysisId: currentId }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not create a share link.");
+      setShareUrl(data.shareUrl);
+      setShareExpiresAt(data.expiresAt);
+    } catch (error) {
+      setShareError(error instanceof Error ? error.message : "Could not create a share link.");
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
+  async function revokeShareLink() {
+    if (!currentId) return;
+    setShareBusy(true);
+    setShareError("");
+    try {
+      const response = await fetch("/api/history/share", {
+        method: "DELETE",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ analysisId: currentId }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || "Could not revoke the share link.");
+      setShareUrl("");
+      setShareExpiresAt("");
+    } catch (error) {
+      setShareError(error instanceof Error ? error.message : "Could not revoke the share link.");
+    } finally {
+      setShareBusy(false);
+    }
+  }
+
+  async function copyShareLink() {
+    try {
+      await navigator.clipboard.writeText(shareUrl);
+    } catch {
+      setShareError("Could not copy the link. Select and copy it from the field.");
+    }
+  }
+
   async function removeSavedBrief(id: string) {
     if (!window.confirm("Delete this saved brief? This cannot be undone.")) return;
     setHistoryBusy(id);
@@ -218,6 +278,8 @@ export default function Home() {
         setRes(null);
         setSrc("");
         setBrief("");
+        setShareUrl("");
+        setShareExpiresAt("");
       }
     } catch (error) {
       setHistoryError(error instanceof Error ? error.message : "Could not delete this saved brief.");
@@ -524,6 +586,27 @@ export default function Home() {
                     Save changes
                   </ActionButton>
                   <ActionButton onClick={() => copy(brief)} variant="secondary">Copy brief <span aria-hidden="true">↗</span></ActionButton>
+                  <ActionButton onClick={() => window.print()} variant="secondary">Export PDF</ActionButton>
+                  <ActionButton
+                    onClick={createShareLink}
+                    disabled={!currentId || briefSaveState !== "saved" || shareBusy}
+                    variant="secondary"
+                  >
+                    {shareBusy && !shareUrl ? "Creating link…" : "Create share link"}
+                  </ActionButton>
+                </div>
+                <div className="share-panel">
+                  <p>Share links are unlisted, view-only, and expire after 30 days. Anyone with the link can view the saved brief.</p>
+                  {shareUrl && (
+                    <div className="share-link-row">
+                      <input aria-label="Share link" readOnly value={shareUrl} onFocus={(event) => event.currentTarget.select()} />
+                      <ActionButton onClick={copyShareLink} variant="secondary">Copy link</ActionButton>
+                      <ActionButton onClick={revokeShareLink} disabled={shareBusy} variant="quiet">Revoke</ActionButton>
+                      {shareExpiresAt && <span>Expires {formatSavedAt(shareExpiresAt)}</span>}
+                    </div>
+                  )}
+                  {briefSaveState !== "saved" && <p className="share-hint">Save your latest edits before creating a share link.</p>}
+                  {shareError && <p role="alert" className="share-error">{shareError}</p>}
                 </div>
                 <textarea
                   aria-label="Editable project brief"
@@ -532,6 +615,13 @@ export default function Home() {
                   rows={15}
                   className="brief-editor"
                 />
+                <div className="brief-print-content" aria-hidden="true">
+                  <h1>Project brief</h1>
+                  <p>{res.summary}</p>
+                  <pre>{brief}</pre>
+                  <h2>Deliverables checklist</h2>
+                  <ul>{checklist.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>
+                </div>
                 <div className="checklist-block">
                   <div className="checklist-heading"><h4>Deliverables checklist</h4><span>{checklist.length} items</span></div>
                   <ul className="checklist">
