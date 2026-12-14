@@ -22,6 +22,13 @@ Clearing browser cookies also clears access to that browser session's saved hist
 Use **Export PDF** to open the browser print dialog and choose **Save as PDF**. You can also create a view-only,
 unlisted share link for a saved brief; links expire after 30 days, can be revoked, and show the saved brief (not the
 original client request). Anyone with an active link can view its content, so only share it with intended recipients.
+Use **Export DOCX** to download the current editable brief as a Word document. Analysis output can match the request
+language automatically or be directed to English, Hindi, or Marathi. Explicit output-language selection applies to
+Gemini analysis; the offline rule-based demo remains English.
+
+Analysis requests are limited to five per ten-minute window per client IP (or browser session when no IP header is
+available). The counter is stored in the configured SQLite/Turso database so it works across application instances.
+When deploying behind a proxy, configure it to set a trustworthy `x-real-ip` or `x-forwarded-for` header.
 
 By default, local development uses SQLite at `data/briefready.db` (ignored by Git). To use a hosted Turso database:
 
@@ -62,6 +69,7 @@ database (`app/api/analyze/route.ts`, `app/api/history/route.ts`). Session owner
 ```
 app/page.tsx            UI: input, side-by-side view, tabs, brief, checklist, questions
 app/api/analyze/route.ts  server route (Gemini or demo)
+app/api/export/docx/route.ts Word document export
 app/api/history/route.ts saved brief history (list, load, edit, delete)
 lib/schema.ts           Zod schemas + types
 lib/storage.ts          Turso/local SQLite storage and browser-session ownership
@@ -73,5 +81,4 @@ lib/brief.ts            brief + checklist generator
 tests/validate.test.ts  tests (npm test)
 ```
 
-## Future ideas
-DOCX export, API rate limiting, and multilingual prompts.
+DOCX export, shared rate limiting, and multilingual Gemini prompts are implemented.

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import type { AnalysisResult, ReviewItem } from "@/lib/schema";
+import type { AnalysisLanguage, AnalysisResult, ReviewItem } from "@/lib/schema";
 import { buildBrief, buildChecklist } from "@/lib/brief";
 
 const SAMPLE = `Hi, I need a modern website for my shop. It should be simple and fast, ASAP. Add an online payment option. Budget is around 20k. Customers should be able to see our product catalogue.`;
@@ -20,10 +20,6 @@ function formatSavedAt(value: string) {
   return Number.isNaN(date.getTime())
     ? "Saved date unavailable"
     : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
-}
-
-function copy(text: string) {
-  navigator.clipboard?.writeText(text);
 }
 
 function ActionButton({
@@ -84,6 +80,7 @@ function Original({
 
 export default function Home() {
   const [text, setText] = useState("");
+  const [language, setLanguage] = useState<AnalysisLanguage>("auto");
   const [res, setRes] = useState<AnalysisResult | null>(null);
   const [src, setSrc] = useState("");
   const [brief, setBrief] = useState("");
@@ -102,6 +99,8 @@ export default function Home() {
   const [shareExpiresAt, setShareExpiresAt] = useState("");
   const [shareBusy, setShareBusy] = useState(false);
   const [shareError, setShareError] = useState("");
+  const [docxBusy, setDocxBusy] = useState(false);
+  const [actionNotice, setActionNotice] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -128,13 +127,14 @@ export default function Home() {
   }, []);
 
   async function analyse() {
+    if ((briefSaveState === "unsaved" || briefSaveState === "error") && !window.confirm("Your brief has unsaved edits. Continue and replace it with a new analysis?")) return;
     setBusy(true);
     setErr("");
     try {
       const response = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text, language }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Analysis failed.");
@@ -149,6 +149,7 @@ export default function Home() {
       setShareUrl("");
       setShareExpiresAt("");
       setShareError("");
+      setActionNotice("");
       setActive(null);
       setTab("confirmed");
       setHistory((previous) => [{
@@ -166,7 +167,65 @@ export default function Home() {
     }
   }
 
+  async function copy(textToCopy: string) {
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setActionNotice("Copied to clipboard.");
+    } catch {
+      setActionNotice("Could not access the clipboard. Select and copy the text manually.");
+    }
+  }
+
+  async function exportDocx() {
+    setDocxBusy(true);
+    setActionNotice("");
+    try {
+      const response = await fetch("/api/export/docx", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ briefText: brief }),
+      });
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || "Could not export the Word document.");
+      }
+      const file = await response.blob();
+      const url = URL.createObjectURL(file);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "briefready-brief.docx";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setActionNotice("Word document downloaded.");
+    } catch (error) {
+      setActionNotice(error instanceof Error ? error.message : "Could not export the Word document.");
+    } finally {
+      setDocxBusy(false);
+    }
+  }
+
+  function clearWorkspace() {
+    if ((briefSaveState === "unsaved" || briefSaveState === "error") && !window.confirm("Discard your unsaved brief edits?")) return;
+    setText("");
+    setRes(null);
+    setSrc("");
+    setBrief("");
+    setCurrentId(null);
+    setErr("");
+    setHistoryError("");
+    setBriefSaveState("saved");
+    setShareUrl("");
+    setShareExpiresAt("");
+    setShareError("");
+    setActionNotice("");
+    setActive(null);
+    setTab("confirmed");
+  }
+
   async function openSavedBrief(id: string) {
+    if ((briefSaveState === "unsaved" || briefSaveState === "error") && !window.confirm("Discard your unsaved brief edits and open another saved brief?")) return;
     setHistoryBusy(id);
     setHistoryError("");
     try {
@@ -183,6 +242,7 @@ export default function Home() {
       setShareUrl("");
       setShareExpiresAt("");
       setShareError("");
+      setActionNotice("");
       setActive(null);
       setTab("confirmed");
       window.setTimeout(() => document.getElementById("results")?.scrollIntoView({ behavior: "smooth" }), 0);
@@ -265,7 +325,11 @@ export default function Home() {
   }
 
   async function removeSavedBrief(id: string) {
-    if (!window.confirm("Delete this saved brief? This cannot be undone.")) return;
+    const discardsEdits = currentId === id && (briefSaveState === "unsaved" || briefSaveState === "error");
+    const message = discardsEdits
+      ? "Delete this saved brief and discard its unsaved edits? This cannot be undone."
+      : "Delete this saved brief? This cannot be undone.";
+    if (!window.confirm(message)) return;
     setHistoryBusy(id);
     setHistoryError("");
     try {
@@ -280,6 +344,9 @@ export default function Home() {
         setBrief("");
         setShareUrl("");
         setShareExpiresAt("");
+        setShareError("");
+        setBriefSaveState("saved");
+        setActionNotice("");
       }
     } catch (error) {
       setHistoryError(error instanceof Error ? error.message : "Could not delete this saved brief.");
@@ -378,7 +445,27 @@ export default function Home() {
           <div className="request-card">
             <div className="request-card-heading">
               <label htmlFor="req"><span className="field-icon" aria-hidden="true">↳</span> Project request</label>
-              <span className="privacy-chip"><span /> Private by design</span>
+              <div className="request-heading-tools">
+                <label className="language-control" htmlFor="analysis-language">
+                  Output language
+                  <select
+                    id="analysis-language"
+                    value={language}
+                    onChange={(event) => {
+                      const selected = event.target.value;
+                      if (selected === "auto" || selected === "en" || selected === "hi" || selected === "mr") {
+                        setLanguage(selected);
+                      }
+                    }}
+                  >
+                    <option value="auto">Match request</option>
+                    <option value="en">English</option>
+                    <option value="hi">Hindi</option>
+                    <option value="mr">Marathi</option>
+                  </select>
+                </label>
+                <span className="privacy-chip"><span /> Private by design</span>
+              </div>
             </div>
             <textarea
               id="req"
@@ -394,8 +481,8 @@ export default function Home() {
                 <ActionButton onClick={analyse} disabled={busy || text.trim().length < 20} variant="primary">
                   {busy ? <><span className="button-spinner" /> Analysing request…</> : <>Analyse request <span aria-hidden="true">→</span></>}
                 </ActionButton>
-                <ActionButton onClick={() => setText(SAMPLE)}>Use sample</ActionButton>
-                <ActionButton onClick={() => { setText(""); setRes(null); setSrc(""); setBrief(""); setCurrentId(null); setErr(""); }} variant="quiet">Clear</ActionButton>
+                <ActionButton onClick={() => setText(SAMPLE)} disabled={busy}>Use sample</ActionButton>
+                <ActionButton onClick={clearWorkspace} disabled={busy || docxBusy || shareBusy || historyBusy !== null || briefSaveState === "saving"} variant="quiet">Clear</ActionButton>
               </div>
               <span className="character-count">{text.length.toLocaleString()}/8,000 characters</span>
             </div>
@@ -587,6 +674,9 @@ export default function Home() {
                   </ActionButton>
                   <ActionButton onClick={() => copy(brief)} variant="secondary">Copy brief <span aria-hidden="true">↗</span></ActionButton>
                   <ActionButton onClick={() => window.print()} variant="secondary">Export PDF</ActionButton>
+                  <ActionButton onClick={exportDocx} disabled={docxBusy} variant="secondary">
+                    {docxBusy ? "Preparing Word file…" : "Export DOCX"}
+                  </ActionButton>
                   <ActionButton
                     onClick={createShareLink}
                     disabled={!currentId || briefSaveState !== "saved" || shareBusy}
@@ -595,6 +685,7 @@ export default function Home() {
                     {shareBusy && !shareUrl ? "Creating link…" : "Create share link"}
                   </ActionButton>
                 </div>
+                {actionNotice && <p className="action-notice" role="status">{actionNotice}</p>}
                 <div className="share-panel">
                   <p>Share links are unlisted, view-only, and expire after 30 days. Anyone with the link can view the saved brief.</p>
                   {shareUrl && (
@@ -643,7 +734,7 @@ export default function Home() {
                   <button
                     type="button"
                     className="text-action"
-                    onClick={() => copy(questions.map((question, index) => `${index + 1}. ${question.question}`).join("\n"))}
+                    onClick={() => void copy(questions.map((question, index) => `${index + 1}. ${question.question}`).join("\n"))}
                   >
                     Copy all <span aria-hidden="true">↗</span>
                   </button>

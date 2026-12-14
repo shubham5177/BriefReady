@@ -545,6 +545,30 @@ h2 {
   font-weight: 800;
 }
 
+.request-heading-tools {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.language-control {
+  display: grid;
+  gap: 4px;
+  color: #77727e;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.language-control select {
+  min-height: 31px;
+  padding: 0 24px 0 9px;
+  border: 1px solid #e1dce5;
+  border-radius: 6px;
+  background: #fff;
+  color: var(--ink);
+  font: inherit;
+}
+
 .field-icon {
   width: 26px;
   height: 26px;
@@ -1338,6 +1362,13 @@ h2 {
   font-size: 11px;
 }
 
+.action-notice {
+  margin: 0 0 10px;
+  color: #55705f;
+  font-size: 10px;
+  line-height: 1.5;
+}
+
 .brief-editor {
   min-height: 260px;
   padding: 14px;
@@ -1682,6 +1713,10 @@ h2 {
     padding: 16px;
   }
 
+  .request-heading-tools {
+    gap: 9px;
+  }
+
   .request-footer {
     align-items: flex-start;
     flex-direction: column;
@@ -1812,6 +1847,14 @@ h2 {
 
   .request-card {
     padding: 13px;
+  }
+
+  .request-card-heading {
+    align-items: flex-start;
+  }
+
+  .request-heading-tools {
+    align-items: flex-end;
   }
 
   .privacy-chip {

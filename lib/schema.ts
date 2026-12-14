@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const CategorySchema = z.enum(["requirement", "deliverable", "feature", "constraint", "date", "responsibility"]);
 export const StatusSchema = z.enum(["confirmed", "unclear", "missing"]);
+export const AnalysisLanguageSchema = z.enum(["auto", "en", "hi", "mr"]);
 
 export const ItemSchema = z.object({
   id: z.string().default(""),
@@ -58,6 +59,7 @@ export const AnalysisResultSchema = z.object({
 export type Item = z.infer<typeof ItemSchema>;
 export type Question = z.infer<typeof QuestionSchema>;
 export type Analysis = z.infer<typeof AnalysisSchema>;
+export type AnalysisLanguage = z.infer<typeof AnalysisLanguageSchema>;
 
 export type ReviewItem = Item & { verified: boolean; start?: number; end?: number };
 export type ReviewConflict = { description: string; evidence: { quote: string; start: number; end: number }[] };

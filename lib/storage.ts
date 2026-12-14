@@ -7,6 +7,8 @@ import { buildBrief } from "@/lib/brief";
 import { AnalysisResultSchema, type AnalysisResult } from "@/lib/schema";
 
 const SESSION_COOKIE = "briefready_session";
+export const ANALYSIS_RATE_LIMIT = 5;
+export const ANALYSIS_RATE_WINDOW_MS = 10 * 60 * 1000;
 
 export type HistoryEntry = {
   id: string;
@@ -105,6 +107,11 @@ async function getDatabase(): Promise<Client> {
         created_at TEXT NOT NULL
       )`,
       "CREATE INDEX IF NOT EXISTS brief_shares_analysis ON brief_shares(session_id, analysis_id)",
+      `CREATE TABLE IF NOT EXISTS analysis_rate_limits (
+        rate_key TEXT PRIMARY KEY NOT NULL,
+        window_started_at INTEGER NOT NULL,
+        request_count INTEGER NOT NULL
+      )`,
     ], "write").then(() => undefined).catch((error: unknown) => {
       schemaReady = undefined;
       throw error;
@@ -112,6 +119,45 @@ async function getDatabase(): Promise<Client> {
   }
   await schemaReady;
   return database;
+}
+
+export async function consumeAnalysisRateLimit(
+  identity: string,
+  now = Date.now(),
+): Promise<{ allowed: boolean; retryAfterSeconds: number }> {
+  const database = await getDatabase();
+  const rateKey = createHash("sha256").update(identity).digest("hex");
+  const windowStartThreshold = now - ANALYSIS_RATE_WINDOW_MS;
+  const results = await database.batch([
+    {
+      sql: "DELETE FROM analysis_rate_limits WHERE window_started_at < ?",
+      args: [now - 24 * 60 * 60 * 1000],
+    },
+    {
+      sql: `INSERT INTO analysis_rate_limits (rate_key, window_started_at, request_count)
+        VALUES (?, ?, 1)
+        ON CONFLICT(rate_key) DO UPDATE SET
+          window_started_at = CASE
+            WHEN analysis_rate_limits.window_started_at <= ? THEN excluded.window_started_at
+            ELSE analysis_rate_limits.window_started_at
+          END,
+          request_count = CASE
+            WHEN analysis_rate_limits.window_started_at <= ? THEN 1
+            ELSE analysis_rate_limits.request_count + 1
+          END
+        RETURNING window_started_at, request_count`,
+      args: [rateKey, now, windowStartThreshold, windowStartThreshold],
+    },
+  ], "write");
+  const row = results[1].rows[0];
+  if (!row || typeof row.window_started_at !== "number" || typeof row.request_count !== "number") {
+    throw new Error("Could not read the analysis rate-limit state.");
+  }
+  const retryAfterSeconds = Math.max(
+    1,
+    Math.ceil((row.window_started_at + ANALYSIS_RATE_WINDOW_MS - now) / 1000),
+  );
+  return { allowed: row.request_count <= ANALYSIS_RATE_LIMIT, retryAfterSeconds };
 }
 
 function value(row: Row, key: string): string {

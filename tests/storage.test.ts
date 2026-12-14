@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
+import { POST as analyzePost } from "../app/api/analyze/route";
 import {
   createShare,
+  consumeAnalysisRateLimit,
   deleteAnalysis,
   getAnalysis,
   getSharedBrief,
@@ -10,6 +12,8 @@ import {
   revokeShare,
   saveAnalysis,
   updateBrief,
+  ANALYSIS_RATE_LIMIT,
+  ANALYSIS_RATE_WINDOW_MS,
 } from "../lib/storage";
 import { demoAnalyze } from "../lib/demo";
 import { validate } from "../lib/validate";
@@ -57,4 +61,41 @@ test("saved briefs are session-scoped, editable, and deletable", async () => {
   } finally {
     await deleteAnalysis(sessionId, saved.id);
   }
+});
+
+test("analysis rate limit is atomic and resets after its fixed window", async () => {
+  const identity = `rate-limit-test-${randomUUID()}`;
+  const now = Date.now();
+  const attempts = await Promise.all(
+    Array.from({ length: ANALYSIS_RATE_LIMIT + 1 }, () => consumeAnalysisRateLimit(identity, now)),
+  );
+
+  assert.equal(attempts.filter((attempt) => attempt.allowed).length, ANALYSIS_RATE_LIMIT);
+  const blocked = attempts.find((attempt) => !attempt.allowed);
+  assert.ok(blocked);
+  assert.equal(blocked.retryAfterSeconds, Math.ceil(ANALYSIS_RATE_WINDOW_MS / 1000));
+
+  const afterWindow = await consumeAnalysisRateLimit(identity, now + ANALYSIS_RATE_WINDOW_MS);
+  assert.equal(afterWindow.allowed, true);
+});
+
+test("analysis route returns 429 and Retry-After when the IP quota is exhausted", async () => {
+  const ip = `10.${randomInt(256)}.${randomInt(256)}.${randomInt(1, 255)}`;
+  for (let attempt = 0; attempt < ANALYSIS_RATE_LIMIT; attempt++) {
+    await consumeAnalysisRateLimit(ip);
+  }
+
+  const response = await analyzePost(new Request("http://localhost/api/analyze", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-real-ip": ip,
+    },
+    body: JSON.stringify({ text: "Build a website for a local shop with online payments." }),
+  }));
+  const data = await response.json();
+
+  assert.equal(response.status, 429);
+  assert.match(response.headers.get("retry-after") ?? "", /^\d+$/);
+  assert.match(data.error, /limit reached/i);
 });
