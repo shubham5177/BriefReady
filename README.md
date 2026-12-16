@@ -67,24 +67,6 @@ Push to GitHub → import on vercel.com → add `GEMINI_API_KEY`, `TURSO_DATABAS
 The Gemini and Turso credentials stay on the server. Request text, analysis JSON and editable briefs are stored in the
 database (`app/api/analyze/route.ts`, `app/api/history/route.ts`). Session ownership is kept in an HTTP-only cookie.
 
-## Structure
-```
-app/page.tsx            UI: input, side-by-side view, tabs, brief, checklist, questions
-app/api/analyze/route.ts  server route (Gemini or demo)
-app/api/export/docx/route.ts Word document export
-app/api/history/route.ts saved brief history (list, load, edit, delete)
-lib/schema.ts           Zod schemas + types
-lib/storage.ts          Turso/local SQLite storage and browser-session ownership
-lib/validate.ts         evidence validation (core rule)
-lib/vague.ts            vague-word detector
-lib/demo.ts             offline rule-based analyser
-lib/gemini.ts           Gemini REST call + prompt
-lib/brief.ts            brief + checklist generator
-tests/validate.test.ts  tests (npm test)
-```
-
-DOCX export, shared rate limiting, and multilingual Gemini prompts are implemented.
-
 ## Features
 - Analyse pasted client messages into confirmed, unclear, and missing requirements.
 - Link supported findings to verified wording in the source; downgrade unsupported or vague evidence.
@@ -111,6 +93,59 @@ DOCX export, shared rate limiting, and multilingual Gemini prompts are implement
   It stores session-owned analyses, share-token hashes, and shared rate-limit state.
 - **Exports:** `lib/brief.ts` builds the editable brief; `app/api/export/docx/route.ts` and `lib/docx.ts`
   generate Word files. The PDF action uses the browser's print-to-PDF workflow.
+
+### How the product works
+1. A user pastes a client message in the browser and chooses an output language. The UI accepts requests
+   from 20 to 8,000 characters.
+2. The browser sends the request to `POST /api/analyze`. The server validates the input and consumes one
+   rate-limit attempt (five requests per ten-minute window for the detected IP or browser session).
+3. If `GEMINI_API_KEY` is configured, the server asks Gemini to return structured JSON. The request has a
+   20-second deadline; malformed output can be retried once. Without a key, the rule-based demo analyser
+   runs instead. Temporary Gemini rate limits, server errors, and timeouts use the demo analyser with a
+   visible warning.
+4. Zod validates the response. The evidence validator checks quoted text against the original request,
+   downgrades unsupported or vague "confirmed" items to "unclear", and drops conflicts without verified
+   evidence.
+5. The server generates a brief from confirmed items and saves the original request, analysis, and brief
+   under a private session ID in SQLite or Turso. The browser receives a session cookie and displays the
+   source, findings, questions, brief, and checklist.
+6. Users can edit and save the brief, reopen or delete it from history, copy it, export DOCX, or use the
+   browser print dialog for PDF. A saved brief can also be shared through an unlisted, revocable link that
+   expires after 30 days.
+
+### API reference
+| Method and path | Purpose |
+| --- | --- |
+| `POST /api/analyze` | Analyse and save request text. JSON body: `{ "text": "...", "language": "auto\|en\|hi\|mr" }`. |
+| `GET /api/history` | List saved briefs for the current browser session. |
+| `GET /api/history?id=<id>` | Load one saved brief owned by the current session. |
+| `PATCH /api/history?id=<id>` | Save edits. JSON body: `{ "briefText": "..." }`. |
+| `DELETE /api/history?id=<id>` | Delete the saved brief and its share links. |
+| `POST /api/history/share` | Create a share link. JSON body: `{ "analysisId": "..." }`. |
+| `DELETE /api/history/share` | Revoke the share link for an analysis. JSON body: `{ "analysisId": "..." }`. |
+| `POST /api/export/docx` | Generate a DOCX. JSON body: `{ "briefText": "..." }`. |
+| `GET /share/<token>` | Display an active shared brief without exposing the original request. |
+
+History and share endpoints enforce session ownership. Share tokens are random and only their hashes are
+stored. The DOCX endpoint accepts non-empty briefs up to 100,000 characters. The browser's PDF action is
+client-side and opens the print dialog; it is not a server API endpoint.
+
+### Source map
+| Path | Responsibility |
+| --- | --- |
+| `app/page.tsx` | Main analyzer, saved history, editable brief, checklist, export and share actions. |
+| `app/share/[token]/page.tsx` | Public, view-only page for active share tokens. |
+| `app/api/analyze/route.ts` | Input validation, rate limiting, analysis selection, evidence validation, and saving. |
+| `app/api/history/route.ts` | Session-scoped history listing, loading, editing, and deletion. |
+| `app/api/history/share/route.ts` | Share-link creation and revocation. |
+| `app/api/export/docx/route.ts` | DOCX request validation and response headers. |
+| `lib/schema.ts` | Zod schemas and shared TypeScript types. |
+| `lib/storage.ts` | SQLite/Turso schema, session ownership, saved analyses, shares, and rate limits. |
+| `lib/gemini.ts` | Gemini prompt, API request, timeout, and response parsing. |
+| `lib/demo.ts` | Offline rule-based analysis. |
+| `lib/validate.ts`, `lib/vague.ts` | Evidence matching, vague-language checks, and safe downgrades. |
+| `lib/brief.ts`, `lib/docx.ts` | Brief/checklist generation and Word document generation. |
+| `tests/` | Node tests for analysis, validation, storage, rate limits, and exports. |
 
 The browser sends request text to this app's server. With Gemini configured, the server also sends it to
 Google's Gemini API for analysis. Saved request text, analysis JSON, and edited briefs are stored in the
