@@ -187,5 +187,5 @@ The roadmap is future work, not a claim that these items are already implemented
 button exports a generated project brief. The separate [Round 3 product submission PDF](./docs/BriefReady-Round-3-Submission.pdf)
 covers the product, architecture, Round 2 commitments, testing, and roadmap.
 
-- **Live product:** https://briefready-plum-one.vercel.app
+- **Live product:** https://briefreadyone.vercel.app
 - **Source repository:** https://github.com/shubham5177/BriefReady
