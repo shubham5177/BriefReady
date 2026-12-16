@@ -5,6 +5,7 @@ const LANGUAGE_NAMES: Record<Exclude<AnalysisLanguage, "auto">, string> = {
   hi: "Hindi",
   mr: "Marathi",
 };
+const GEMINI_REQUEST_TIMEOUT_MS = 20_000;
 
 export function buildSystemPrompt(language: AnalysisLanguage): string {
   const outputLanguage = language === "auto"
@@ -40,18 +41,33 @@ export async function analyzeWithGemini(
   const system = buildSystemPrompt(language);
   let feedback = "";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const res = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents: [{ role: "user", parts: [{ text: `<request>\n${text}\n</request>${feedback}` }] }],
-        generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
-      }),
-    });
-    if (!res.ok) throw new Error(`Gemini API error ${res.status}: ${(await res.text()).slice(0, 300)}`);
-    const data = await res.json();
-    const raw: string = (data?.candidates?.[0]?.content?.parts ?? []).map((p: { text?: string }) => p.text ?? "").join("");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), GEMINI_REQUEST_TIMEOUT_MS);
+    let data: {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    try {
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents: [{ role: "user", parts: [{ text: `<request>\n${text}\n</request>${feedback}` }] }],
+          generationConfig: { responseMimeType: "application/json", temperature: 0.1 },
+        }),
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`Gemini API error ${res.status}: ${(await res.text()).slice(0, 300)}`);
+      data = await res.json();
+    } catch (error) {
+      if (controller.signal.aborted) {
+        throw new Error("Gemini API request timed out after 20 seconds.");
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeout);
+    }
+    const raw = (data.candidates?.[0]?.content?.parts ?? []).map((part) => part.text ?? "").join("");
     try {
       return AnalysisSchema.parse(JSON.parse(raw.replace(/^\s*```(?:json)?|```\s*$/g, "").trim()));
     } catch (e) {

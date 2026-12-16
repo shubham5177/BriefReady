@@ -478,7 +478,7 @@ export default function Home() {
             />
             <div className="request-footer">
               <div className="request-actions">
-                <ActionButton onClick={analyse} disabled={busy || text.trim().length < 20} variant="primary">
+                <ActionButton onClick={analyse} disabled={busy || briefSaveState === "saving" || text.trim().length < 20} variant="primary">
                   {busy ? <><span className="button-spinner" /> Analysing request…</> : <>Analyse request <span aria-hidden="true">→</span></>}
                 </ActionButton>
                 <ActionButton onClick={() => setText(SAMPLE)} disabled={busy}>Use sample</ActionButton>
@@ -514,7 +514,7 @@ export default function Home() {
                     className="history-open"
                     onClick={() => openSavedBrief(item.id)}
                     aria-pressed={currentId === item.id}
-                    disabled={historyBusy === item.id}
+                    disabled={historyBusy === item.id || briefSaveState === "saving"}
                   >
                     <span className="history-meta">
                       <span>{formatSavedAt(item.updatedAt)}</span>
@@ -527,7 +527,7 @@ export default function Home() {
                     type="button"
                     className="history-delete"
                     onClick={() => removeSavedBrief(item.id)}
-                    disabled={historyBusy === item.id}
+                    disabled={historyBusy === item.id || briefSaveState === "saving"}
                     aria-label={`Delete saved brief from ${formatSavedAt(item.updatedAt)}`}
                   >
                     {historyBusy === item.id ? "Working…" : "Delete"}
@@ -661,6 +661,7 @@ export default function Home() {
                   </span>
                   <ActionButton
                     onClick={() => { setBrief(buildBrief(res)); setBriefSaveState("unsaved"); }}
+                    disabled={briefSaveState === "saving"}
                     variant="quiet"
                   >
                     Reset brief
@@ -703,6 +704,7 @@ export default function Home() {
                   aria-label="Editable project brief"
                   value={brief}
                   onChange={(event) => { setBrief(event.target.value); setBriefSaveState("unsaved"); }}
+                  disabled={briefSaveState === "saving"}
                   rows={15}
                   className="brief-editor"
                 />

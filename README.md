@@ -8,11 +8,13 @@ prioritised clarification questions.
 ## Run locally
 ```bash
 npm install
-cp .env.example .env.local      # then put your Gemini key in GEMINI_API_KEY
 npm run dev                     # http://localhost:3000
-npm test                        # validation tests
+npm test
+npm run build
 ```
-Without `GEMINI_API_KEY` the app runs in **demo mode** (rule-based, no AI) so it always works.
+Copy `.env.example` to `.env.local` if you want to configure Gemini or Turso. In PowerShell, run
+`Copy-Item .env.example .env.local`; in macOS/Linux shells, run `cp .env.example .env.local`.
+Add a Gemini key to `GEMINI_API_KEY` for AI analysis. The app works without it in offline demo mode.
 Get a key at https://aistudio.google.com/apikey. Model can be changed with `GEMINI_MODEL`.
 
 ## Saved briefs and Turso
@@ -82,3 +84,70 @@ tests/validate.test.ts  tests (npm test)
 ```
 
 DOCX export, shared rate limiting, and multilingual Gemini prompts are implemented.
+
+## Features
+- Analyse pasted client messages into confirmed, unclear, and missing requirements.
+- Link supported findings to verified wording in the source; downgrade unsupported or vague evidence.
+- Flag likely conflicts and suggest prioritised questions for the client.
+- Generate an editable brief and checklist from confirmed details, then save and reopen the brief.
+- Keep saved history scoped to a private, HTTP-only browser session; edit or delete saved entries.
+- Export the brief through the browser print dialog as PDF or download it as DOCX.
+- Create, copy, and revoke unlisted view-only share links that expire after 30 days.
+- Choose automatic language matching or English, Hindi, or Marathi for Gemini analysis.
+- Run a rule-based demo without an AI key; temporarily fall back to it when Gemini is rate-limited,
+  unavailable, or times out.
+- Enforce a shared limit of five analysis requests per ten-minute window using SQLite or Turso.
+
+## Technical architecture and implementation
+- **Web app:** Next.js 14 App Router and React. `app/page.tsx` provides the single-page workflow;
+  `app/share/[token]/page.tsx` renders view-only shared briefs.
+- **Analysis API:** `app/api/analyze/route.ts` validates request size and output language, applies the
+  shared rate limit, chooses Gemini or the offline analyser, verifies evidence, and saves the result.
+- **AI integration:** `lib/gemini.ts` calls Gemini from the server with a structured JSON prompt,
+  output-language instructions, one schema-repair retry, and a 20-second request deadline.
+- **Evidence validation:** `lib/schema.ts`, `lib/validate.ts`, and `lib/vague.ts` validate the response,
+  locate quoted evidence in the source, and downgrade unsupported or vague confirmations.
+- **Persistence and sharing:** `lib/storage.ts` uses local SQLite for development or Turso when configured.
+  It stores session-owned analyses, share-token hashes, and shared rate-limit state.
+- **Exports:** `lib/brief.ts` builds the editable brief; `app/api/export/docx/route.ts` and `lib/docx.ts`
+  generate Word files. The PDF action uses the browser's print-to-PDF workflow.
+
+The browser sends request text to this app's server. With Gemini configured, the server also sends it to
+Google's Gemini API for analysis. Saved request text, analysis JSON, and edited briefs are stored in the
+configured database. Keep API credentials server-side and only share a brief link with intended recipients.
+
+## Improvements committed at Round 2
+These are the three Round 2 improvements, now included in the project:
+1. **DOCX export:** Download the current editable brief as a Word document; malformed and empty exports
+   are rejected by the API.
+2. **Shared rate limiting:** Enforce five analyses per ten-minute window with a database-backed counter
+   so the quota is shared between application instances.
+3. **Multilingual Gemini prompts:** Support automatic request-language matching and explicit English,
+   Hindi, or Marathi output while preserving source evidence verbatim. The rule-based demo is English-only
+   and explains this when another output language is selected.
+
+Round 3 reliability work also bounds each Gemini request to 20 seconds and explicitly switches to the
+rule-based analyser on timeout. Brief editing, saving, analysis, and history actions are disabled while a
+save is pending so an in-flight save cannot silently mark newer work as saved.
+
+## Testing
+Run `npm test` for the Node test suite and `npm run build` for the production build. Tests cover:
+- evidence location, fabricated evidence, vague wording, and demo analysis (`tests/validate.test.ts`);
+- prompt language rules and Gemini timeout handling (`tests/gemini.test.ts`);
+- session-scoped save/load/edit/delete, share-link lifecycle, atomic rate limiting, and the 429 response
+  (`tests/storage.test.ts`);
+- DOCX response format and invalid export requests (`tests/export.test.ts`).
+
+Before a release, manually verify the browser journey: paste the sample request, analyse it, review source
+evidence and open questions, edit and save the brief, refresh and reopen it from history, export DOCX/PDF,
+create and revoke a share link, and confirm invalid or too-short input gets a clear message.
+
+## Roadmap
+1. Add automated browser-level tests for the full create/edit/refresh/export/share journey and responsive layouts.
+2. Persist checklist completion state alongside the saved brief so checked deliverables survive a refresh.
+3. Add configurable retention and a user-facing way to clear all saved session data.
+4. Evaluate additional analysis languages and improve offline analysis coverage using user-tested examples.
+
+The roadmap is future work, not a claim that these items are already implemented. The app's **Export PDF**
+button exports a generated project brief; prepare the separate product/submission PDF and provide the final
+deployment and repository URLs as part of the team's event submission.

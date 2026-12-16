@@ -61,7 +61,8 @@ export async function POST(req: Request) {
     }
   } catch (e) {
     const message = e instanceof Error ? e.message : "Analysis failed.";
-    const transientFailure = /Gemini API error (?:429|5\d\d)\b/.test(message);
+    const transientFailure = /Gemini API error (?:429|5\d\d)\b/.test(message)
+      || /Gemini API request timed out/.test(message);
     if (!transientFailure) return NextResponse.json({ error: message }, { status: 502 });
 
     result = validate(text, demoAnalyze(text), "demo");
