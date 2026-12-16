@@ -184,7 +184,7 @@ create and revoke a share link, and confirm invalid or too-short input gets a cl
 4. Evaluate additional analysis languages and improve offline analysis coverage using user-tested examples.
 
 The roadmap is future work, not a claim that these items are already implemented. The app's **Export PDF**
-button exports a generated project brief. The separate [Round 3 product submission PDF](./docs/BriefReady-Round-3-Submission.pdf)
+button exports a generated project brief. The separate [Round 3 product submission PDF](./docs/BriefReady_Round3_Final_Submission.pdf)
 covers the product, architecture, Round 2 commitments, testing, and roadmap.
 
 - **Live product:** https://briefreadyone.vercel.app
